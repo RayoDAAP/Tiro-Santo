@@ -610,9 +610,11 @@ if(window.claude)(async()=>{try{DB=await claude.use('db');const u=await claude.u
 const my=()=>{if(!ONL)return true;const w=G.ph=='setup'?G.q[0].p:G.turn;return ONL.claude?ONL.seats[w]==UID:ONL.seat==w};
 function push(){
   if(!ONL||!G)return;
+  const j=JSON.stringify(G);
+  if(j===lastJ)return;
+  lastJ=j;
   if(ONL.claude){
     if(ONL.wait||!my())return;
-    const j=JSON.stringify(G);if(j==lastJ)return;lastJ=j;
     (ONL.new?ONL.ref.set({s:j,seats:ONL.seats}):ONL.ref.update({s:j})).catch(()=>{});
     ONL.new=false;return;
   }
@@ -665,28 +667,26 @@ function hostRoom(retry=0){
   const n=LOBBY_N;
   PEER=new Peer('tirosanto-'+code,PEER_CFG);
   PEER.on('open',()=>{
-    ONL={isHost:true,code,seat:0,seats:Array(n).fill(false),n,fac:LOBBY_FAC.slice(0,n)};ONL.seats[0]=true;
+    ONL={isHost:true,code,seat:0,seats:Array(6).fill(false),fac:LOBBY_FAC.slice()};ONL.seats[0]=true;
     OMSG='';
     play('coin');render();
   });
   PEER.on('disconnected',()=>{if(PEER&&!PEER.destroyed)try{PEER.reconnect()}catch(e){}});
   PEER.on('connection',conn=>{
     conn.on('open',()=>{
+      if(G){conn.send({type:'full'});setTimeout(()=>conn.close(),300);return}
       const idx=ONL.seats.indexOf(false);
       if(idx<0){conn.send({type:'full'});setTimeout(()=>conn.close(),300);return}
       ONL.seats[idx]=true;CONNS.push(conn);
-      conn.send({type:'welcome',seat:idx,g:G,seats:ONL.seats,n:ONL.n,fac:ONL.fac});
-      if(!G&&!ONL.seats.includes(false)){
-        start(ONL.n,ONL.fac);
-        CONNS.forEach(c=>{if(c.open)c.send({type:'sync',g:G,seats:ONL.seats})});
-      }else{
-        CONNS.forEach(c=>{if(c.open&&c!==conn)c.send({type:'sync',g:G,seats:ONL.seats})});
-      }
+      conn.send({type:'welcome',seat:idx,g:G,seats:ONL.seats,fac:ONL.fac});
+      CONNS.forEach(c=>{if(c.open&&c!==conn)c.send({type:'sync',seats:ONL.seats})});
       play('coin');render();
     });
     conn.on('data',d=>{
       if(d&&d.type==='sync'&&d.g){
-        G=d.g;
+        const j=JSON.stringify(d.g);
+        if(j===lastJ)return;
+        lastJ=j;G=d.g;
         CONNS.forEach(c=>{if(c.open&&c!==conn)c.send({type:'sync',g:G,seats:ONL.seats})});
         render();
       }
@@ -719,11 +719,15 @@ function joinRoom(autoCode){
       if(d.type==='welcome'){
         clearTimeout(tm);joined=true;
         ONL={isHost:false,code,seat:d.seat,seats:d.seats,n:d.n,fac:d.fac};
-        if(d.g)G=d.g;
+        if(d.g){lastJ=JSON.stringify(d.g);G=d.g}
         OMSG='';play('turn');render();
       }else if(d.type==='sync'){
-        if(d.g)G=d.g;
         if(d.seats)ONL.seats=d.seats;
+        if(d.g){
+          const j=JSON.stringify(d.g);
+          if(j===lastJ)return;
+          lastJ=j;G=d.g;
+        }
         render();
       }
     });
@@ -932,25 +936,33 @@ function renderModal(){
   root.innerHTML='';
 }
 
+function startOnlineMatch(){
+  if(!ONL||!ONL.isHost)return;
+  const cnt=ONL.seats.filter(Boolean).length;
+  if(cnt<2)return;
+  ONL.seats=ONL.seats.slice(0,cnt);
+  start(cnt,ONL.fac);
+}
 function renderLobby(s){
   if(ONL&&!ONL.claude){
+    const count=ONL.seats.filter(Boolean).length;
     const list=ONL.seats.map((ok,i)=>{
       const f=FAC[ONL.fac[i]];
-      return `<div class="seat-row"><span><span class="dot" style="--c:${f[1]}"></span> <b>Jugador ${i+1} (${f[0]})</b>${i==ONL.seat?' · Tú':''}</span><span>${ok?'✅ Listo':'⏳ Esperando…'}</span></div>`;
+      return `<div class="seat-row" style="${ok?'':'opacity:.55'}"><span><span class="dot" style="--c:${f[1]}"></span> <b>Jugador ${i+1} (${f[0]})</b>${i==ONL.seat?' · Tú':''}</span><span>${ok?'✅ Conectado':'⏳ Libre'}</span></div>`;
     }).join('');
     s.innerHTML=`
-      <h2>Sala de espera</h2>
+      <h2>Sala de espera (${count}/6)</h2>
       <div class="card-box" style="border-color:var(--gold)">
         <div style="font-size:13px">Código de sala: <b style="font-size:18px;letter-spacing:1px">${ONL.code}</b></div>
         <div class="row" style="margin-top:8px">
           <button class="pri" onclick="copyInvite()">🔗 Copiar enlace de invitación</button>
           <button onclick="copyCode()">📋 Copiar código</button>
         </div>
-        <p class="mut" style="margin:6px 0 0">La partida iniciará automáticamente en cuanto entren todos los jugadores.</p>
+        <p class="mut" style="margin:6px 0 0">${ONL.isHost?'Espera a que entren todos (2 a 6 jugadores) y pulsa Iniciar partida.':'Esperando a que el anfitrión inicie la partida…'}</p>
       </div>
       ${list}
       <div class="row" style="margin-top:10px">
-        ${ONL.isHost?`<button onclick="start(ONL.n,ONL.fac);push()">Iniciar ya</button>`:''}
+        ${ONL.isHost?`<button class="pri" ${count<2?'disabled':''} onclick="startOnlineMatch()">🚀 Iniciar partida (${count})</button>`:''}
         <button onclick="resetOnline();render()">Salir de la sala</button>
       </div>
     `;
