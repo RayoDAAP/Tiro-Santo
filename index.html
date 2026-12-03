@@ -650,15 +650,20 @@ async function claudeOnl(create){
   if(i<0){i=seats.indexOf('');if(i<0){OERR='La partida está llena.';return render()}seats[i]=UID;await ref.update({seats})}
   ONL={claude:true,ref,code,seats,wait:true};subClaude();render();
 }
+const PEER_CFG={debug:1,config:{iceServers:[
+  {urls:'stun:stun.l.google.com:19302'},
+  {urls:'stun:stun1.l.google.com:19302'},
+  {urls:'stun:stun.cloudflare.com:3478'}
+]}};
 function hostRoom(retry=0){
   if(DB&&UID)return claudeOnl(true);
   if(typeof Peer==='undefined'){OERR='PeerJS está bloqueado o sin conexión. Si estás en claude.ai, requiere permiso de Colaborador.';return render()}
+  const raw=($('#oc')&&$('#oc').value.trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,5))||'TS';
   OERR='';OMSG='Creando sala…';render();
-  const base=($('#oc')&&$('#oc').value.trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,5))||'TS';
   const rnd=Math.random().toString(36).slice(2,6).toUpperCase();
-  const code=base+'-'+rnd;
+  const code=raw+'-'+rnd;
   const n=LOBBY_N;
-  PEER=new Peer('tirosanto-'+code);
+  PEER=new Peer('tirosanto-'+code,PEER_CFG);
   PEER.on('open',()=>{
     ONL={isHost:true,code,seat:0,seats:Array(n).fill(false)};ONL.seats[0]=true;
     OMSG='Sala lista. Comparte el código '+code;
@@ -693,22 +698,33 @@ function joinRoom(){
   const code=($('#oc')&&$('#oc').value.trim().toUpperCase().replace(/[^A-Z0-9-]/g,''))||'';
   if(code.length<3){OERR='Escribe el código completo de la sala.';return render()}
   OERR='';OMSG='Conectando a '+code+'…';render();
-  PEER=new Peer();
+  let joined=false;
+  const tm=setTimeout(()=>{
+    if(!joined){resetOnline();OERR='Tiempo agotado al conectar con '+code+' (verifica el código o la red).';render()}
+  },12000);
+  PEER=new Peer(PEER_CFG);
   PEER.on('open',()=>{
-    const conn=PEER.connect('tirosanto-'+code,{reliable:true});
+    const conn=PEER.connect('tirosanto-'+code);
     HOST_CONN=conn;
+    conn.on('open',()=>{OMSG='Esperando respuesta de '+code+'…';render()});
     conn.on('data',d=>{
       if(!d)return;
-      if(d.type==='full'){OERR='La sala está llena.';resetOnline();render();return}
+      if(d.type==='full'){clearTimeout(tm);joined=true;resetOnline();OERR='La sala está llena.';render();return}
       if(d.type==='welcome'){
+        clearTimeout(tm);joined=true;
         ONL={isHost:false,code,seat:d.seat,seats:d.seats};G=d.g;OMSG='';play('turn');render();
       }else if(d.type==='sync'&&d.g){
         G=d.g;if(d.seats)ONL.seats=d.seats;render();
       }
     });
-    conn.on('close',()=>{OERR='Se cerró la conexión con el anfitrión.';render()});
+    conn.on('error',e=>{clearTimeout(tm);if(!joined){resetOnline();OERR='Error de conexión ('+(e&&e.type||'P2P')+').';render()}});
+    conn.on('close',()=>{clearTimeout(tm);OERR='Se cerró la conexión con el anfitrión.';render()});
   });
-  PEER.on('error',()=>{OERR='No se encontró la sala '+code+'.';resetOnline();render()});
+  PEER.on('error',e=>{
+    clearTimeout(tm);
+    const msg=e&&e.type==='peer-unavailable'?'No se encontró la sala '+code+'.':'Error de red ('+(e&&e.type||'desconocido')+').';
+    resetOnline();OERR=msg;render();
+  });
 }
 function copyCode(){if(ONL&&navigator.clipboard){navigator.clipboard.writeText(ONL.code);play('coin')}}
 
