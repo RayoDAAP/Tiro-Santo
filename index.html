@@ -665,17 +665,23 @@ function hostRoom(retry=0){
   const n=LOBBY_N;
   PEER=new Peer('tirosanto-'+code,PEER_CFG);
   PEER.on('open',()=>{
-    ONL={isHost:true,code,seat:0,seats:Array(n).fill(false)};ONL.seats[0]=true;
-    OMSG='Sala lista. Comparte el código '+code;
-    start(n,LOBBY_FAC);
+    ONL={isHost:true,code,seat:0,seats:Array(n).fill(false),n,fac:LOBBY_FAC.slice(0,n)};ONL.seats[0]=true;
+    OMSG='';
+    play('coin');render();
   });
+  PEER.on('disconnected',()=>{if(PEER&&!PEER.destroyed)try{PEER.reconnect()}catch(e){}});
   PEER.on('connection',conn=>{
     conn.on('open',()=>{
       const idx=ONL.seats.indexOf(false);
       if(idx<0){conn.send({type:'full'});setTimeout(()=>conn.close(),300);return}
       ONL.seats[idx]=true;CONNS.push(conn);
-      conn.send({type:'welcome',seat:idx,g:G,seats:ONL.seats});
-      CONNS.forEach(c=>{if(c.open&&c!==conn)c.send({type:'sync',g:G,seats:ONL.seats})});
+      conn.send({type:'welcome',seat:idx,g:G,seats:ONL.seats,n:ONL.n,fac:ONL.fac});
+      if(!G&&!ONL.seats.includes(false)){
+        start(ONL.n,ONL.fac);
+        CONNS.forEach(c=>{if(c.open)c.send({type:'sync',g:G,seats:ONL.seats})});
+      }else{
+        CONNS.forEach(c=>{if(c.open&&c!==conn)c.send({type:'sync',g:G,seats:ONL.seats})});
+      }
       play('coin');render();
     });
     conn.on('data',d=>{
@@ -692,10 +698,10 @@ function hostRoom(retry=0){
     OERR='Error de sala ('+(e.type||'red')+'). Intenta de nuevo.';resetOnline();render();
   });
 }
-function joinRoom(){
+function joinRoom(autoCode){
   if(DB&&UID)return claudeOnl(false);
   if(typeof Peer==='undefined'){OERR='PeerJS está bloqueado o sin conexión. Si estás en claude.ai, requiere permiso de Colaborador.';return render()}
-  const code=($('#oc')&&$('#oc').value.trim().toUpperCase().replace(/[^A-Z0-9-]/g,''))||'';
+  const code=(autoCode||($('#oc')&&$('#oc').value.trim())||'').toUpperCase().replace(/[^A-Z0-9-]/g,'');
   if(code.length<3){OERR='Escribe el código completo de la sala.';return render()}
   OERR='';OMSG='Conectando a '+code+'…';render();
   let joined=false;
@@ -712,9 +718,13 @@ function joinRoom(){
       if(d.type==='full'){clearTimeout(tm);joined=true;resetOnline();OERR='La sala está llena.';render();return}
       if(d.type==='welcome'){
         clearTimeout(tm);joined=true;
-        ONL={isHost:false,code,seat:d.seat,seats:d.seats};G=d.g;OMSG='';play('turn');render();
-      }else if(d.type==='sync'&&d.g){
-        G=d.g;if(d.seats)ONL.seats=d.seats;render();
+        ONL={isHost:false,code,seat:d.seat,seats:d.seats,n:d.n,fac:d.fac};
+        if(d.g)G=d.g;
+        OMSG='';play('turn');render();
+      }else if(d.type==='sync'){
+        if(d.g)G=d.g;
+        if(d.seats)ONL.seats=d.seats;
+        render();
       }
     });
     conn.on('error',e=>{clearTimeout(tm);if(!joined){resetOnline();OERR='Error de conexión ('+(e&&e.type||'P2P')+').';render()}});
@@ -727,6 +737,11 @@ function joinRoom(){
   });
 }
 function copyCode(){if(ONL&&navigator.clipboard){navigator.clipboard.writeText(ONL.code);play('coin')}}
+function copyInvite(){
+  if(!ONL||!navigator.clipboard)return;
+  const url=location.origin+location.pathname+'?sala='+encodeURIComponent(ONL.code);
+  navigator.clipboard.writeText(url);play('coin');
+}
 
 function onlineBar(){
   if(!ONL)return;const s=$('#side'),ok=my();
@@ -918,6 +933,29 @@ function renderModal(){
 }
 
 function renderLobby(s){
+  if(ONL&&!ONL.claude){
+    const list=ONL.seats.map((ok,i)=>{
+      const f=FAC[ONL.fac[i]];
+      return `<div class="seat-row"><span><span class="dot" style="--c:${f[1]}"></span> <b>Jugador ${i+1} (${f[0]})</b>${i==ONL.seat?' · Tú':''}</span><span>${ok?'✅ Listo':'⏳ Esperando…'}</span></div>`;
+    }).join('');
+    s.innerHTML=`
+      <h2>Sala de espera</h2>
+      <div class="card-box" style="border-color:var(--gold)">
+        <div style="font-size:13px">Código de sala: <b style="font-size:18px;letter-spacing:1px">${ONL.code}</b></div>
+        <div class="row" style="margin-top:8px">
+          <button class="pri" onclick="copyInvite()">🔗 Copiar enlace de invitación</button>
+          <button onclick="copyCode()">📋 Copiar código</button>
+        </div>
+        <p class="mut" style="margin:6px 0 0">La partida iniciará automáticamente en cuanto entren todos los jugadores.</p>
+      </div>
+      ${list}
+      <div class="row" style="margin-top:10px">
+        ${ONL.isHost?`<button onclick="start(ONL.n,ONL.fac);push()">Iniciar ya</button>`:''}
+        <button onclick="resetOnline();render()">Salir de la sala</button>
+      </div>
+    `;
+    return;
+  }
   let sv=null;try{sv=localStorage.getItem('ts')}catch(e){}
   const seatsHtml=[...Array(LOBBY_N)].map((_,idx)=>{
     const fi=LOBBY_FAC[idx];
@@ -1033,4 +1071,8 @@ document.addEventListener('keydown',e=>{
   if((e.key=='Enter'||e.key==' ')&&((TURN_BANNER&&!SHOW_HELP)||(DICE_ANIM&&!DICE_ANIM.spinning))){e.preventDefault();if(DICE_ANIM&&!DICE_ANIM.spinning)closeDiceModal();else dismissTurnBanner()}
 });
 render();
+(()=>{
+  const q=new URLSearchParams(location.search).get('sala');
+  if(q){LOBBY_TAB='online';render();setTimeout(()=>joinRoom(q),350)}
+})();
 </script></body></html>
